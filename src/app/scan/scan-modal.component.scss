@@ -37,7 +37,7 @@
   }
 }
 
-// Visual aim box (like html5-qrcode's qrbox: 250). Detection itself runs on the whole frame.
+// Aim box (like html5-qrcode's qrbox: 250). Only the frame area under it is scanned.
 .scan-box {
   position: absolute;
   top: 50%;

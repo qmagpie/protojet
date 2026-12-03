@@ -55,6 +55,9 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
   @ViewChild('video', { static: true })
   videoRef!: ElementRef<HTMLVideoElement>;
 
+  @ViewChild('scanBox', { static: true })
+  scanBoxRef!: ElementRef<HTMLDivElement>;
+
   cameras: MediaDeviceInfo[] = [];
   selectedCameraId: string | null = null;
   errorMessage: string | null = null;
@@ -66,6 +69,11 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
   private timerId: ReturnType<typeof setTimeout> | null = null;
   private active = false;
   private finished = false;
+  /** Offscreen canvas holding the part of the frame under the scan box. */
+  private cropCanvas = document.createElement('canvas');
+  private cropCtx = this.cropCanvas.getContext('2d', {
+    willReadFrequently: true,
+  })!;
 
   private ngZone = inject(NgZone);
   private modalCtrl = inject(ModalController);
@@ -187,7 +195,12 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
       return;
     }
     try {
-      const barcodes = await this.detector.detect(video);
+      const crop = this.cropToScanBox(video);
+      if (!crop) {
+        this.scheduleDetect();
+        return;
+      }
+      const barcodes = await this.detector.detect(crop);
       if (this.active && barcodes.length > 0) {
         this.ngZone.run(() => this.onScanSuccess(barcodes[0]));
         return;
@@ -197,6 +210,47 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
       console.warn('detect() failed', err);
     }
     this.scheduleDetect();
+  }
+
+  /**
+   * Copies the part of the current video frame that is visible under the
+   * scan box into cropCanvas, so only codes inside the box get detected.
+   * Accounts for `object-fit: cover` (video scaled + centered + clipped).
+   */
+  private cropToScanBox(video: HTMLVideoElement): HTMLCanvasElement | null {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) {
+      return null;
+    }
+    const videoRect = video.getBoundingClientRect();
+    const boxRect = this.scanBoxRef.nativeElement.getBoundingClientRect();
+    if (!videoRect.width || !boxRect.width) {
+      return null;
+    }
+
+    // object-fit: cover → uniform scale, centered.
+    const scale = Math.max(videoRect.width / vw, videoRect.height / vh);
+    const offsetX = (videoRect.width - vw * scale) / 2;
+    const offsetY = (videoRect.height - vh * scale) / 2;
+
+    // Box position in video pixel coordinates, clamped to the frame.
+    const sx = Math.max(0, (boxRect.left - videoRect.left - offsetX) / scale);
+    const sy = Math.max(0, (boxRect.top - videoRect.top - offsetY) / scale);
+    const sw = Math.min(vw - sx, boxRect.width / scale);
+    const sh = Math.min(vh - sy, boxRect.height / scale);
+    if (sw <= 0 || sh <= 0) {
+      return null;
+    }
+
+    const w = Math.round(sw);
+    const h = Math.round(sh);
+    if (this.cropCanvas.width !== w || this.cropCanvas.height !== h) {
+      this.cropCanvas.width = w;
+      this.cropCanvas.height = h;
+    }
+    this.cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+    return this.cropCanvas;
   }
 
   private onScanSuccess(barcode: DetectedBarcode) {

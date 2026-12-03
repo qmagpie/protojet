@@ -12,7 +12,7 @@
   <div class="layout">
     <div class="reader" [class.ready]="videoReady">
       <video #video playsinline muted autoplay></video>
-      <div class="scan-box"></div>
+      <div #scanBox class="scan-box"></div>
       @if (!videoReady && !errorMessage) {
         <ion-spinner class="loading"></ion-spinner>
       }
