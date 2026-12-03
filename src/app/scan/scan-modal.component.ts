@@ -69,11 +69,6 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
   private timerId: ReturnType<typeof setTimeout> | null = null;
   private active = false;
   private finished = false;
-  /** Offscreen canvas holding the part of the frame under the scan box. */
-  private cropCanvas = document.createElement('canvas');
-  private cropCtx = this.cropCanvas.getContext('2d', {
-    willReadFrequently: true,
-  })!;
 
   private ngZone = inject(NgZone);
   private modalCtrl = inject(ModalController);
@@ -195,14 +190,10 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
       return;
     }
     try {
-      const crop = this.cropToScanBox(video);
-      if (!crop) {
-        this.scheduleDetect();
-        return;
-      }
-      const barcodes = await this.detector.detect(crop);
-      if (this.active && barcodes.length > 0) {
-        this.ngZone.run(() => this.onScanSuccess(barcodes[0]));
+      const barcodes = await this.detector.detect(video);
+      const hit = this.pickBarcodeInScanBox(video, barcodes);
+      if (this.active && hit) {
+        this.ngZone.run(() => this.onScanSuccess(hit));
         return;
       }
     } catch (err) {
@@ -213,44 +204,63 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * Copies the part of the current video frame that is visible under the
-   * scan box into cropCanvas, so only codes inside the box get detected.
-   * Accounts for `object-fit: cover` (video scaled + centered + clipped).
+   * Of the barcodes found anywhere in the frame, returns the one that overlaps
+   * the scan box the most (any overlap counts), or null if none touches it.
+   * The code does not have to fit inside the box – the box is just for aiming.
    */
-  private cropToScanBox(video: HTMLVideoElement): HTMLCanvasElement | null {
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    if (!vw || !vh) {
+  private pickBarcodeInScanBox(
+    video: HTMLVideoElement,
+    barcodes: DetectedBarcode[]
+  ): DetectedBarcode | null {
+    if (barcodes.length === 0) {
       return null;
     }
-    const videoRect = video.getBoundingClientRect();
-    const boxRect = this.scanBoxRef.nativeElement.getBoundingClientRect();
-    if (!videoRect.width || !boxRect.width) {
+    const box = this.scanBoxInVideoPixels(video);
+    if (!box) {
       return null;
     }
 
-    // object-fit: cover → uniform scale, centered.
+    let best: DetectedBarcode | null = null;
+    let bestArea = 0;
+    for (const barcode of barcodes) {
+      const b = barcode.boundingBox;
+      const w = Math.min(b.right, box.right) - Math.max(b.left, box.left);
+      const h = Math.min(b.bottom, box.bottom) - Math.max(b.top, box.top);
+      const area = w > 0 && h > 0 ? w * h : 0;
+      if (area > bestArea) {
+        best = barcode;
+        bestArea = area;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Scan box position in video frame pixels (the coordinates detect() returns).
+   * Accounts for `object-fit: cover` (video scaled uniformly, centered, clipped).
+   */
+  private scanBoxInVideoPixels(
+    video: HTMLVideoElement
+  ): { left: number; top: number; right: number; bottom: number } | null {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const videoRect = video.getBoundingClientRect();
+    const boxRect = this.scanBoxRef.nativeElement.getBoundingClientRect();
+    if (!vw || !vh || !videoRect.width || !boxRect.width) {
+      return null;
+    }
+
     const scale = Math.max(videoRect.width / vw, videoRect.height / vh);
     const offsetX = (videoRect.width - vw * scale) / 2;
     const offsetY = (videoRect.height - vh * scale) / 2;
-
-    // Box position in video pixel coordinates, clamped to the frame.
-    const sx = Math.max(0, (boxRect.left - videoRect.left - offsetX) / scale);
-    const sy = Math.max(0, (boxRect.top - videoRect.top - offsetY) / scale);
-    const sw = Math.min(vw - sx, boxRect.width / scale);
-    const sh = Math.min(vh - sy, boxRect.height / scale);
-    if (sw <= 0 || sh <= 0) {
-      return null;
-    }
-
-    const w = Math.round(sw);
-    const h = Math.round(sh);
-    if (this.cropCanvas.width !== w || this.cropCanvas.height !== h) {
-      this.cropCanvas.width = w;
-      this.cropCanvas.height = h;
-    }
-    this.cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
-    return this.cropCanvas;
+    const left = (boxRect.left - videoRect.left - offsetX) / scale;
+    const top = (boxRect.top - videoRect.top - offsetY) / scale;
+    return {
+      left,
+      top,
+      right: left + boxRect.width / scale,
+      bottom: top + boxRect.height / scale,
+    };
   }
 
   private onScanSuccess(barcode: DetectedBarcode) {

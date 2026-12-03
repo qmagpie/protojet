@@ -37,7 +37,7 @@
   }
 }
 
-// Aim box (like html5-qrcode's qrbox: 250). Only the frame area under it is scanned.
+// Aim box (like html5-qrcode's qrbox: 250). A code is accepted when it overlaps the box.
 .scan-box {
   position: absolute;
   top: 50%;
