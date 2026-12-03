@@ -1,0 +1,31 @@
+.reader {
+  position: relative;
+  width: 100%;
+  background: #000;
+  line-height: 0;
+  overflow: hidden;
+
+  video {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+}
+
+// Visual aim box (like html5-qrcode's qrbox: 250). Detection itself runs on the whole frame.
+.scan-box {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(250px, 70%);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 8px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.error {
+  color: var(--ion-color-danger);
+}

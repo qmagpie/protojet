@@ -9,5 +9,36 @@
   </ion-toolbar>
 </ion-header>
 <ion-content>
-  <div id="reader" #reader></div>
+  <div class="reader">
+    <video #video playsinline muted autoplay></video>
+    <div class="scan-box"></div>
+  </div>
+
+  @if (errorMessage) {
+    <p class="error ion-padding">{{ errorMessage }}</p>
+  }
+
+  @if (withUI) {
+    <div class="controls ion-padding">
+      @if (cameras.length > 1) {
+        <ion-select
+          label="Kamera"
+          interface="popover"
+          [value]="selectedCameraId"
+          (ionChange)="onCameraChange($event.detail.value)"
+        >
+          @for (cam of cameras; track cam.deviceId; let i = $index) {
+            <ion-select-option [value]="cam.deviceId">
+              {{ cam.label || 'Kamera ' + (i + 1) }}
+            </ion-select-option>
+          }
+        </ion-select>
+      }
+      <ion-button expand="block" fill="outline" (click)="fileInput.click()">
+        <ion-icon slot="start" name="image"></ion-icon>
+        Skenovat z obrázku
+      </ion-button>
+      <input #fileInput type="file" accept="image/*" hidden (change)="onFileSelected($event)" />
+    </div>
+  }
 </ion-content>

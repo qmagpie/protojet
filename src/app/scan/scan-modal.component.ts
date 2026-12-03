@@ -1,18 +1,33 @@
-import { inject, Component, NgZone, AfterViewInit } from '@angular/core';
+import {
+  inject,
+  Component,
+  NgZone,
+  AfterViewInit,
+  OnDestroy,
+  ElementRef,
+  ViewChild,
+} from '@angular/core';
 import {
   IonButton,
   IonButtons,
   IonContent,
   IonHeader,
   IonIcon,
+  IonSelect,
+  IonSelectOption,
   IonTitle,
   IonToolbar,
   ModalController,
 } from '@ionic/angular/standalone';
 
 import { addIcons } from 'ionicons';
-import { close } from 'ionicons/icons';
-import { Html5Qrcode, Html5QrcodeScanner } from 'html5-qrcode';
+import { close, image } from 'ionicons/icons';
+import type { BarcodeDetector, DetectedBarcode } from 'barcode-detector/ponyfill';
+
+import { createBarcodeDetector } from './barcode-detector';
+
+/** Same throttling as the old html5-qrcode config ({ fps: 10 }). */
+const SCAN_INTERVAL_MS = 100;
 
 @Component({
   selector: 'app-scan-modal',
@@ -25,111 +40,181 @@ import { Html5Qrcode, Html5QrcodeScanner } from 'html5-qrcode';
     IonContent,
     IonHeader,
     IonIcon,
+    IonSelect,
+    IonSelectOption,
     IonTitle,
     IonToolbar,
   ],
 })
-export class ScanModalComponent implements AfterViewInit {
+export class ScanModalComponent implements AfterViewInit, OnDestroy {
+  /** Set via componentProps: true = camera picker + scan from image file. */
   withUI: boolean = false;
-  html5Qrcode: any;
-  html5QrcodeScanner: any;
+
+  @ViewChild('video', { static: true })
+  videoRef!: ElementRef<HTMLVideoElement>;
+
+  cameras: MediaDeviceInfo[] = [];
+  selectedCameraId: string | null = null;
+  errorMessage: string | null = null;
+
+  private detector: BarcodeDetector = createBarcodeDetector();
+  private stream: MediaStream | null = null;
+  private timerId: ReturnType<typeof setTimeout> | null = null;
+  private active = false;
+  private finished = false;
 
   private ngZone = inject(NgZone);
   private modalCtrl = inject(ModalController);
 
   constructor() {
-    addIcons({ close });
-    // this.withUI = params.get('withUI');
+    addIcons({ close, image });
   }
 
   ngAfterViewInit(): void {
-    if (this.withUI) {
-      this.scan();
-    } else {
-      this.scan2();
+    this.startCamera();
+  }
+
+  ngOnDestroy(): void {
+    this.stopCamera();
+  }
+
+  async startCamera(deviceId?: string) {
+    this.stopCamera();
+    this.errorMessage = null;
+
+    try {
+      const video: MediaTrackConstraints = deviceId
+        ? { deviceId: { exact: deviceId } }
+        : { facingMode: 'environment' };
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        video: { ...video, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+    } catch (err) {
+      console.error('Camera error', err);
+      this.errorMessage = 'Kameru se nepodařilo spustit.';
+      return;
+    }
+
+    if (this.finished) {
+      // Modal was closed while waiting for camera permission.
+      this.stopCamera();
+      return;
+    }
+
+    const videoEl = this.videoRef.nativeElement;
+    videoEl.srcObject = this.stream;
+    await videoEl.play().catch(() => undefined);
+
+    this.selectedCameraId =
+      this.stream.getVideoTracks()[0]?.getSettings().deviceId ?? null;
+    if (this.withUI && this.cameras.length === 0) {
+      // Device labels are only available after permission was granted.
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      this.cameras = devices.filter((d) => d.kind === 'videoinput');
+    }
+
+    this.active = true;
+    this.ngZone.runOutsideAngular(() => this.scheduleDetect());
+  }
+
+  stopCamera() {
+    this.active = false;
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    if (this.videoRef) {
+      this.videoRef.nativeElement.srcObject = null;
     }
   }
 
-  scan() {
-    this.ngZone.runOutsideAngular(() => {
-      this.html5QrcodeScanner = new Html5QrcodeScanner(
-        'reader',
-        { fps: 10, qrbox: 250 },
-        false
-      );
-
-      this.html5QrcodeScanner.render(
-        this.onScanSuccess.bind(this),
-        this.onScanError.bind(this)
-      );
-    });
+  onCameraChange(deviceId: string) {
+    if (deviceId && deviceId !== this.selectedCameraId) {
+      this.startCamera(deviceId);
+    }
   }
 
-  scan2() {
-    this.ngZone.runOutsideAngular(() => {
-      this.html5Qrcode = new Html5Qrcode('reader');
-      this.html5Qrcode.start(
-        { facingMode: 'environment' },
-        { fps: 10, qrbox: 250 },
-        this.onScanSuccess2.bind(this),
-        this.onScanError.bind(this)
-      );
-    });
+  async onFileSelected(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) {
+      return;
+    }
+    try {
+      const barcodes = await this.detector.detect(file);
+      if (barcodes.length > 0) {
+        this.onScanSuccess(barcodes[0]);
+      } else {
+        this.errorMessage = 'V obrázku nebyl nalezen žádný kód.';
+      }
+    } catch (err) {
+      console.error('Scan from file failed', err);
+      this.errorMessage = 'Obrázek se nepodařilo zpracovat.';
+    }
   }
 
   close() {
-    this.ngZone.runOutsideAngular(() => {
-      if (this.html5Qrcode) {
-        this.html5Qrcode.stop();
-        this.html5Qrcode = undefined;
+    this.finished = true;
+    this.stopCamera();
+    this.modalCtrl.dismiss(null, 'cancel');
+  }
+
+  /** Detection loop: one detect() at a time, at most every SCAN_INTERVAL_MS. */
+  private scheduleDetect() {
+    if (!this.active) {
+      return;
+    }
+    this.timerId = setTimeout(() => this.detectFrame(), SCAN_INTERVAL_MS);
+  }
+
+  private async detectFrame() {
+    const video = this.videoRef.nativeElement;
+    if (!this.active) {
+      return;
+    }
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      this.scheduleDetect();
+      return;
+    }
+    try {
+      const barcodes = await this.detector.detect(video);
+      if (this.active && barcodes.length > 0) {
+        this.ngZone.run(() => this.onScanSuccess(barcodes[0]));
+        return;
       }
-      if (this.html5QrcodeScanner) {
-        this.html5QrcodeScanner.clear();
-        this.html5QrcodeScanner = undefined;
-      }
-      this.modalCtrl.dismiss(null, 'cancel');
-    });
+    } catch (err) {
+      // Errors are ignored and scanning continues (as before with html5-qrcode).
+      console.warn('detect() failed', err);
+    }
+    this.scheduleDetect();
   }
 
-  onScanSuccess(decodedText: any, decodedResult: any) {
-    // Handle on success condition with the decoded text or result.
-    console.log(`Scan result: ${decodedText}`, decodedResult);
+  private onScanSuccess(barcode: DetectedBarcode) {
+    if (this.finished) {
+      return;
+    }
+    this.finished = true;
+    console.log(`Scan result: ${barcode.rawValue}`, barcode);
     this.beepScannerSound();
-    this.html5QrcodeScanner.clear();
-    this.ngZone.run(() => {
-      this.html5QrcodeScanner = undefined;
-      this.modalCtrl.dismiss(
-        {
-          scannedText: decodedText,
-          scannedResult: decodedResult,
-        },
-        'scan'
-      );
-    });
-  }
+    this.stopCamera();
 
-  onScanSuccess2(decodedText: any, decodedResult: any) {
-    // Handle on success condition with the decoded text or result.
-    console.log(`Scan result: ${decodedText}`, decodedResult);
-    this.beepScannerSound();
-    this.html5Qrcode.stop();
-    this.ngZone.run(() => {
-      this.html5Qrcode = undefined;
-      this.modalCtrl.dismiss(
-        {
-          scannedText: decodedText,
-          scannedResult: decodedResult,
+    const { x, y, width, height } = barcode.boundingBox;
+    this.modalCtrl.dismiss(
+      {
+        scannedText: barcode.rawValue,
+        scannedResult: {
+          rawValue: barcode.rawValue,
+          format: barcode.format,
+          boundingBox: { x, y, width, height },
+          cornerPoints: barcode.cornerPoints,
         },
-        'scan'
-      );
-    });
-  }
-
-  onScanError(errorMessage: string) {
-    // if (!errorMessage.includes('error = NotFoundException')) {
-    //   console.error(`Scan error: ${errorMessage}`);
-    //   this.modalCtrl.dismiss(null, 'cancel');
-    // }
+      },
+      'scan'
+    );
   }
 
   beepScannerSound() {
