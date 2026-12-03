@@ -15,6 +15,7 @@ import {
   IonIcon,
   IonSelect,
   IonSelectOption,
+  IonSpinner,
   IonTitle,
   IonToolbar,
   ModalController,
@@ -42,6 +43,7 @@ const SCAN_INTERVAL_MS = 100;
     IonIcon,
     IonSelect,
     IonSelectOption,
+    IonSpinner,
     IonTitle,
     IonToolbar,
   ],
@@ -56,6 +58,8 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
   cameras: MediaDeviceInfo[] = [];
   selectedCameraId: string | null = null;
   errorMessage: string | null = null;
+  /** True once the camera stream is actually playing; until then the video area is hidden. */
+  videoReady = false;
 
   private detector: BarcodeDetector = createBarcodeDetector();
   private stream: MediaStream | null = null;
@@ -105,6 +109,7 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
     const videoEl = this.videoRef.nativeElement;
     videoEl.srcObject = this.stream;
     await videoEl.play().catch(() => undefined);
+    this.videoReady = true;
 
     this.selectedCameraId =
       this.stream.getVideoTracks()[0]?.getSettings().deviceId ?? null;
@@ -120,6 +125,7 @@ export class ScanModalComponent implements AfterViewInit, OnDestroy {
 
   stopCamera() {
     this.active = false;
+    this.videoReady = false;
     if (this.timerId !== null) {
       clearTimeout(this.timerId);
       this.timerId = null;

@@ -1,14 +1,39 @@
+// Full-height column: the video takes whatever space is left after the
+// controls, so the controls always stay on screen (portrait camera streams
+// are taller than the viewport).
+.layout {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 .reader {
   position: relative;
-  width: 100%;
-  background: #000;
-  line-height: 0;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
+  container-type: size; // lets .scan-box size itself by the reader height (cqh)
 
   video {
     display: block;
     width: 100%;
-    height: auto;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  // Hidden until the camera actually plays (avoids black boxes during init).
+  video,
+  .scan-box {
+    visibility: hidden;
+  }
+
+  &.ready {
+    background: #000;
+
+    video,
+    .scan-box {
+      visibility: visible;
+    }
   }
 }
 
@@ -17,7 +42,7 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  width: min(250px, 70%);
+  width: min(250px, 70%, 70cqh);
   aspect-ratio: 1;
   transform: translate(-50%, -50%);
   border: 2px solid rgba(255, 255, 255, 0.9);
@@ -26,6 +51,19 @@
   pointer-events: none;
 }
 
+.loading {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.controls,
 .error {
+  flex: 0 0 auto;
+}
+
+.error {
+  margin: 0;
   color: var(--ion-color-danger);
 }
